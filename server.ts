@@ -3,7 +3,7 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { GoogleGenAI } from '@google/genai';
 import {
   areHeadlinesSameStory,
   areStoriesSameEvent,
@@ -1538,6 +1538,56 @@ interface GeminiEnrichedItem {
   bullets: [string, string, string];
 }
 
+const GEMINI_ENRICHMENT_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const GEMINI_ENRICHMENT_CACHE_MAX = 1000;
+const geminiEnrichmentCache = new Map<
+  string,
+  { expiresAt: number; data: Omit<GeminiEnrichedItem, 'index'> }
+>();
+const geminiModelCooldownUntil = new Map<string, number>();
+
+const GEMINI_ENRICHMENT_MODELS = [
+  'gemini-4-hydrogen',
+  'gemini-3.5-flash-lite',
+] as const;
+
+function buildEnrichmentCacheKey(item: RawParsedArticle): string {
+  const normTitle = normalizeText(item.title);
+  const normSnippet = normalizeText(item.snippet.slice(0, 120));
+  return `${item.lang}:${normTitle}:${normSnippet}`;
+}
+
+function isQuotaOrRateLimitError(err: unknown): boolean {
+  const status = (err as { status?: number })?.status;
+  if (status === 429) return true;
+  const msg = err instanceof Error ? err.message : String(err);
+  return /\b429\b|RESOURCE_EXHAUSTED|quota exceeded|rate[- ]?limit/i.test(msg);
+}
+
+function parseGeminiRetryDelayMs(err: unknown): number {
+  const msg = err instanceof Error ? err.message : String(err);
+  const jsonDelayMatch = msg.match(/"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/i);
+  if (jsonDelayMatch) {
+    const secs = Number(jsonDelayMatch[1]);
+    if (Number.isFinite(secs) && secs > 0) {
+      return Math.min(Math.max(60_000, Math.ceil(secs * 1000)), 6 * 60 * 60 * 1000);
+    }
+  }
+  const humanDelayMatch = msg.match(
+    /retry in\s+(?:(\d+)h)?(?:(\d+)m)?(\d+(?:\.\d+)?)s/i
+  );
+  if (humanDelayMatch) {
+    const hours = Number(humanDelayMatch[1] ?? 0);
+    const mins = Number(humanDelayMatch[2] ?? 0);
+    const secs = Number(humanDelayMatch[3] ?? 0);
+    const totalMs = (hours * 3600 + mins * 60 + secs) * 1000;
+    if (Number.isFinite(totalMs) && totalMs > 0) {
+      return Math.min(Math.max(60_000, Math.ceil(totalMs)), 6 * 60 * 60 * 1000);
+    }
+  }
+  return 15 * 60 * 1000;
+}
+
 async function enrichWithGemini(
   batch: RawParsedArticle[]
 ): Promise<Map<number, GeminiEnrichedItem>> {
@@ -1547,78 +1597,136 @@ async function enrichWithGemini(
     return enrichedMap;
   }
 
-  try {
-    const payload = batch.map((item, index) => ({
+  const now = Date.now();
+  const uncachedIndices: number[] = [];
+
+  for (let i = 0; i < batch.length; i++) {
+    const key = buildEnrichmentCacheKey(batch[i]);
+    const cached = geminiEnrichmentCache.get(key);
+    if (cached && cached.expiresAt > now) {
+      enrichedMap.set(i, { index: i, ...cached.data });
+    } else {
+      if (cached) geminiEnrichmentCache.delete(key);
+      uncachedIndices.push(i);
+    }
+  }
+
+  if (uncachedIndices.length === 0) {
+    return enrichedMap;
+  }
+
+  const payload = uncachedIndices.map((index) => {
+    const item = batch[index];
+    return {
       index,
       lang: item.lang,
       source: item.source,
       title: item.title,
       snippet: item.snippet,
       topic: item.trendTopic,
-    }));
+    };
+  });
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: `You are an editor at SAYS News Pulse in Malaysia.
+  const prompt = `You are an editor at SAYS News Pulse in Malaysia.
 For each news item below, return:
 1. englishHeadline: A crisp, accurate English headline (translate if the original title is in BM, ZH, or Tamil; keep faithful to the facts).
 2. englishPreview: A concise 1-sentence English preview.
 3. bullets: Exactly 3 concise English editorial bullet points summarizing the story based strictly on the provided title, source, and snippet.
 
 Input items:
-${JSON.stringify(payload)}`,
-      config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.ARRAY,
-          items: {
-            type: Type.OBJECT,
-            properties: {
-              index: { type: Type.INTEGER },
-              englishHeadline: { type: Type.STRING },
-              englishPreview: { type: Type.STRING },
-              bullets: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
+${JSON.stringify(payload)}`;
+
+  for (const model of GEMINI_ENRICHMENT_MODELS) {
+    const cooldownUntil = geminiModelCooldownUntil.get(model) ?? 0;
+    if (Date.now() < cooldownUntil) {
+      continue;
+    }
+
+    try {
+      const interaction = await ai.interactions.create({
+        model,
+        input: prompt,
+        store: false,
+        ...(model === 'gemini-4-hydrogen'
+          ? { generation_config: { thinking_level: 'low' as const } }
+          : {}),
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                index: { type: 'integer' },
+                englishHeadline: { type: 'string' },
+                englishPreview: { type: 'string' },
+                bullets: {
+                  type: 'array',
+                  items: { type: 'string' },
+                },
               },
+              required: ['index', 'englishHeadline', 'englishPreview', 'bullets'],
             },
-            required: ['index', 'englishHeadline', 'englishPreview', 'bullets'],
           },
         },
-      },
-    });
-
-    const parsed = JSON.parse(response.text ?? '[]') as Array<{
-      index?: number;
-      englishHeadline?: string;
-      englishPreview?: string;
-      bullets?: string[];
-    }>;
-
-    for (const entry of parsed) {
-      if (typeof entry.index !== 'number') continue;
-      if (!entry.englishHeadline?.trim()) continue;
-      const b = Array.isArray(entry.bullets)
-        ? entry.bullets.filter((s) => typeof s === 'string' && s.trim().length > 0)
-        : [];
-      enrichedMap.set(entry.index, {
-        index: entry.index,
-        englishHeadline: entry.englishHeadline.trim(),
-        englishPreview:
-          entry.englishPreview?.trim() || entry.englishHeadline.trim(),
-        bullets: [
-          b[0] ?? entry.englishPreview?.trim() ?? entry.englishHeadline.trim(),
-          b[1] ?? `Sourced from ${batch[entry.index]?.source ?? 'Malaysian wire'}.`,
-          b[2] ?? 'Editorial desk tracking Malaysian public reaction and developments.',
-        ],
       });
+
+      const parsed = JSON.parse(interaction.output_text?.trim() || '[]') as Array<{
+        index?: number;
+        englishHeadline?: string;
+        englishPreview?: string;
+        bullets?: string[];
+      }>;
+
+      for (const entry of parsed) {
+        if (typeof entry.index !== 'number') continue;
+        const originalItem = batch[entry.index];
+        if (!originalItem || !entry.englishHeadline?.trim()) continue;
+        const b = Array.isArray(entry.bullets)
+          ? entry.bullets.filter((s) => typeof s === 'string' && s.trim().length > 0)
+          : [];
+        const data: Omit<GeminiEnrichedItem, 'index'> = {
+          englishHeadline: entry.englishHeadline.trim(),
+          englishPreview:
+            entry.englishPreview?.trim() || entry.englishHeadline.trim(),
+          bullets: [
+            b[0] ?? entry.englishPreview?.trim() ?? entry.englishHeadline.trim(),
+            b[1] ?? `Sourced from ${originalItem.source ?? 'Malaysian wire'}.`,
+            b[2] ?? 'Editorial desk tracking Malaysian public reaction and developments.',
+          ],
+        };
+        enrichedMap.set(entry.index, { index: entry.index, ...data });
+
+        if (geminiEnrichmentCache.size >= GEMINI_ENRICHMENT_CACHE_MAX) {
+          const oldestKey = geminiEnrichmentCache.keys().next().value;
+          if (oldestKey !== undefined) {
+            geminiEnrichmentCache.delete(oldestKey);
+          }
+        }
+        geminiEnrichmentCache.set(buildEnrichmentCacheKey(originalItem), {
+          expiresAt: Date.now() + GEMINI_ENRICHMENT_CACHE_TTL_MS,
+          data,
+        });
+      }
+
+      return enrichedMap;
+    } catch (err) {
+      if (isQuotaOrRateLimitError(err)) {
+        const retryMs = parseGeminiRetryDelayMs(err);
+        geminiModelCooldownUntil.set(model, Date.now() + retryMs);
+        console.info(
+          `[api/news] Gemini quota reached for ${model}; pausing enrichment on this model for ${Math.round(retryMs / 60000)}m and using fallback.`
+        );
+        continue;
+      }
+
+      console.info(
+        `[api/news] Gemini enrichment unavailable on ${model}; using translation fallback:`,
+        err instanceof Error ? err.message : String(err)
+      );
+      break;
     }
-  } catch (err) {
-    console.warn(
-      '[api/news] Gemini enrichment skipped:',
-      err instanceof Error ? err.message : String(err)
-    );
   }
 
   return enrichedMap;
