@@ -1,6 +1,6 @@
-# SAYS News Pulse
+# NewsNow
 
-**SAYS News Pulse** is a live Malaysian newsroom curation workspace that aggregates breaking news and trending discussions from the past 24 hours across **English (`EN`)**, **Bahasa Melayu (`BM`)**, **Chinese (`ZH`)**, and **Tamil (`TA`)** sources into one unified, English-first editorial wire.
+**NewsNow** is a live Malaysian newsroom curation workspace that aggregates breaking news and trending discussions from the past 24 hours across **English (`EN`)**, **Bahasa Melayu (`BM`)**, **Chinese (`ZH`)**, and **Tamil (`TA`)** sources into one unified, English-first editorial wire.
 
 ---
 

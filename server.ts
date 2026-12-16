@@ -1151,7 +1151,7 @@ async function fetchSingleFeed(spec: FeedSourceSpec): Promise<RawParsedArticle[]
       signal: controller.signal,
       headers: {
         'User-Agent':
-          'Mozilla/5.0 (compatible; SAYSNewsPulse/1.0; +https://says.com)',
+          'Mozilla/5.0 (compatible; NewsNow/1.0)',
         Accept: 'application/rss+xml, application/xml, application/json, text/xml',
       },
     });
@@ -1627,7 +1627,7 @@ async function enrichWithGemini(
     };
   });
 
-  const prompt = `You are an editor at SAYS News Pulse in Malaysia.
+  const prompt = `You are an editor at NewsNow in Malaysia.
 For each news item below, return:
 1. englishHeadline: A crisp, accurate English headline (translate if the original title is in BM, ZH, or Tamil; keep faithful to the facts).
 2. englishPreview: A concise 1-sentence English preview.
@@ -2543,7 +2543,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`SAYS News Pulse server listening on http://0.0.0.0:${PORT}`);
+    console.log(`NewsNow server listening on http://0.0.0.0:${PORT}`);
   });
 }
 

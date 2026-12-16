@@ -39,7 +39,7 @@ export function Header({
               strokeLinejoin="round"
             />
           </svg>
-          <span>SAYS News Pulse</span>
+          <span>NewsNow</span>
         </button>
 
         <nav aria-label="Primary navigation" className="hidden md:flex items-center gap-6 h-16">

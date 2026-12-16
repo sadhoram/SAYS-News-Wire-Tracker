@@ -14,14 +14,19 @@ import { OriginalSourceModal } from './components/OriginalSourceModal';
 import { ClaimStoryModal } from './components/ClaimStoryModal';
 import { Toast } from './components/Toast';
 
-const STORAGE_KEY_CLAIMED_STORIES = 'says_news_pulse_claimed_stories_v3';
-const STORAGE_KEY_LAST_CLAIMANT = 'says_news_pulse_last_claimant_v1';
-const STORAGE_KEY_AUTO_REFRESH = 'says_news_pulse_auto_refresh_v1';
+const STORAGE_KEY_CLAIMED_STORIES = 'newsnow_claimed_stories_v1';
+const LEGACY_STORAGE_KEY_CLAIMED_STORIES = 'says_news_pulse_claimed_stories_v3';
+const STORAGE_KEY_LAST_CLAIMANT = 'newsnow_last_claimant_v1';
+const LEGACY_STORAGE_KEY_LAST_CLAIMANT = 'says_news_pulse_last_claimant_v1';
+const STORAGE_KEY_AUTO_REFRESH = 'newsnow_auto_refresh_v1';
+const LEGACY_STORAGE_KEY_AUTO_REFRESH = 'says_news_pulse_auto_refresh_v1';
 const AUTO_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
 
 function loadClaimedStories(): Story[] {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY_CLAIMED_STORIES);
+    const raw =
+      localStorage.getItem(STORAGE_KEY_CLAIMED_STORIES) ??
+      localStorage.getItem(LEGACY_STORAGE_KEY_CLAIMED_STORIES);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed)) {
@@ -35,7 +40,11 @@ function loadClaimedStories(): Story[] {
 
 function loadLastClaimant(): string {
   try {
-    return localStorage.getItem(STORAGE_KEY_LAST_CLAIMANT) ?? '';
+    return (
+      localStorage.getItem(STORAGE_KEY_LAST_CLAIMANT) ??
+      localStorage.getItem(LEGACY_STORAGE_KEY_LAST_CLAIMANT) ??
+      ''
+    );
   } catch {
     return '';
   }
@@ -43,7 +52,10 @@ function loadLastClaimant(): string {
 
 function loadAutoRefreshEnabled(): boolean {
   try {
-    return localStorage.getItem(STORAGE_KEY_AUTO_REFRESH) !== 'false';
+    const val =
+      localStorage.getItem(STORAGE_KEY_AUTO_REFRESH) ??
+      localStorage.getItem(LEGACY_STORAGE_KEY_AUTO_REFRESH);
+    return val !== 'false';
   } catch {
     return true;
   }
